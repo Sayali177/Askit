@@ -1,0 +1,42 @@
+# Credentials
+.env
+.env.*
+!.env.example
+
+# Python
+venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# React
+node_modules/
+dist/
+build/
+
+# Vector database
+chroma/
+chroma_db/
+chroma_data/
+*.sqlite3
+*.db
+
+# Local storage
+uploads/
+storage/
+seaweedfs_data/
+minio_data/
+*.pdf
+
+# Unnecessary files
+*.log
+.DS_Store
+.vscode/
+.idea/
+.github/modernize/
+
+temp_npm_cache/
+
+# Local experimental scripts
+backend/test_*.py
