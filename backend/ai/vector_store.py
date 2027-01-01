@@ -1,26 +1,8 @@
+import json
 
-import chromadb
-
-from pathlib import Path
-from functools import lru_cache
+from sqlalchemy import text
+from database import engine
 from ai.embedding_service import generate_query_embedding
-
-
-BASE_DIR = Path(__file__).resolve().parent.parent
-
-
-@lru_cache(maxsize=1)
-def get_collection():
-
-    client = chromadb.PersistentClient(
-        path=str(BASE_DIR / "chroma_data")
-    )
-
-    return client.get_or_create_collection(
-        name="Askit_documents",
-        embedding_function=None,
-        metadata={"hnsw:space": "cosine"}
-    )
 
 
 def store_document_embeddings(
@@ -29,38 +11,46 @@ def store_document_embeddings(
     chunks,
     embeddings
 ):
-
     if len(chunks) != len(embeddings):
         raise ValueError("Embedding count mismatch")
 
     if not chunks:
         return 0
 
-    collection = get_collection()
+    with engine.begin() as conn:
+        for chunk, embedding in zip(chunks, embeddings):
 
-    collection.upsert(
-
-        ids=[
-            f"user_{user_id}_doc_{document_id}_chunk_{c['chunk_id']}"
-            for c in chunks
-        ],
-
-        documents=[
-            c["text"] for c in chunks
-        ],
-
-        embeddings=embeddings,
-
-        metadatas=[
-            {
-                "user_id": user_id,
-                "document_id": document_id,
-                "page_number": c["page_number"],
-                "chunk_id": c["chunk_id"]
-            }
-            for c in chunks
-        ]
-    )
+            conn.execute(
+                text("""
+                    INSERT INTO document_embeddings (
+                        id, user_id, document_id,
+                        page_number, chunk_id,
+                        content, embedding
+                    )
+                    VALUES (
+                        :id, :user_id, :document_id,
+                        :page_number, :chunk_id,
+                        :content, CAST(:embedding AS vector)
+                    )
+                    ON CONFLICT (id) DO UPDATE SET
+                        content = EXCLUDED.content,
+                        embedding = EXCLUDED.embedding
+                """),
+                {
+                    "id": (
+                        f"user_{user_id}_doc_{document_id}"
+                        f"_chunk_{chunk['chunk_id']}"
+                    ),
+                    "user_id": user_id,
+                    "document_id": document_id,
+                    "page_number": chunk["page_number"],
+                    "chunk_id": chunk["chunk_id"],
+                    "content": chunk["text"],
+                    "embedding": json.dumps(
+                        [float(x) for x in embedding]
+                    )
+                }
+            )
 
     return len(chunks)
 
@@ -71,68 +61,72 @@ def search_documents(
     document_id=None,
     top_k=3
 ):
+    query_embedding = generate_query_embedding(question)
 
-    collection = get_collection()
+    query = """
+        SELECT
+            content,
+            document_id,
+            page_number,
+            1 - (
+                embedding <=> CAST(:embedding AS vector)
+            ) AS similarity
+        FROM document_embeddings
+        WHERE user_id = :user_id
+    """
 
-    filters = {"user_id": user_id}
+    params = {
+        "user_id": user_id,
+        "embedding": json.dumps(
+            [float(x) for x in query_embedding]
+        ),
+        "top_k": top_k
+    }
 
     if document_id is not None:
+        query += " AND document_id = :document_id"
+        params["document_id"] = document_id
 
-        filters = {
-            "$and": [
-                {"user_id": user_id},
-                {"document_id": document_id}
-            ]
+    query += """
+        ORDER BY embedding <=> CAST(:embedding AS vector)
+        LIMIT :top_k
+    """
+
+    with engine.connect() as conn:
+        results = conn.execute(
+            text(query), params
+        ).mappings().all()
+
+    return [
+        {
+            "text": row["content"],
+            "document_id": row["document_id"],
+            "page_number": row["page_number"],
+            "similarity": round(float(row["similarity"]), 4)
         }
-
-    query_embedding = generate_query_embedding(
-        question
-    )
-
-    results = collection.query(
-        query_embeddings=[query_embedding],
-        n_results=top_k,
-        where=filters,
-        include=[
-            "documents",
-            "metadatas",
-            "distances"
-        ]
-    )
-
-    matches = []
-
-    for text, metadata, distance in zip(
-        results["documents"][0],
-        results["metadatas"][0],
-        results["distances"][0]
-    ):
-
-        matches.append({
-            "text": text,
-            "document_id": metadata["document_id"],
-            "page_number": metadata["page_number"],
-            "similarity": round(1 - distance, 4)
-        })
-
-    return matches
+        for row in results
+    ]
 
 
-def delete_document_embeddings(
-    user_id,
-    document_id
-):
+def delete_document_embeddings(user_id, document_id):
 
-    get_collection().delete(
-        where={
-            "$and": [
-                {"user_id": user_id},
-                {"document_id": document_id}
-            ]
-        }
-    )
+    with engine.begin() as conn:
+        conn.execute(
+            text("""
+                DELETE FROM document_embeddings
+                WHERE user_id = :user_id
+                AND document_id = :document_id
+            """),
+            {
+                "user_id": user_id,
+                "document_id": document_id
+            }
+        )
 
 
 def count_embeddings():
 
-    return get_collection().count()
+    with engine.connect() as conn:
+        return conn.execute(
+            text("SELECT COUNT(*) FROM document_embeddings")
+        ).scalar_one()

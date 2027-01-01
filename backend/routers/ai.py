@@ -1,4 +1,4 @@
-
+import traceback
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
@@ -45,8 +45,8 @@ def ask_ai(
 
         return result
 
-    except Exception:
-
+    except Exception as e:
+        traceback.print_exc()
         raise HTTPException(
             status_code=500,
             detail="Unable to generate an AI response."
